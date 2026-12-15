@@ -2,7 +2,7 @@
 ## Title: |cff33ff99Thanks For The Buff|r
 ## Notes: Automatically thanks players who buff you. Type /tftb for options.
 ## Author: OpenCode
-## Version: 1.2.0
+## Version: 1.3.0
 ## SavedVariables: ThanksForTheBuffDB
 
 ThanksForTheBuff.lua

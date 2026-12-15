@@ -7,13 +7,16 @@ By default it performs a **directed built-in emote** (`/thank <player>`), so it
 does **not** whisper anyone. Whisper, party, and raid messages are available only
 if you explicitly switch to them.
 
+Passive paladin auras are ignored by default, and you can ignore specific spells
+or whole classes.
+
 ## How it works
 
 The addon watches `UNIT_AURA` for the player and, when a new helpful aura
 appears, asks the client who applied it with
 `C_UnitAuras.GetAuraCasterGUID`. If the caster is another player, a thank-you is
-queued and sent at a fixed interval. Each player is thanked at most once per
-cooldown period (10 minutes by default).
+queued after a short delay (1.5 seconds by default) and sent at a fixed interval.
+Each player is thanked at most once per cooldown period (10 minutes by default).
 
 The default output is a directed built-in emote
 (`C_ChatInfo.PerformEmote("THANK", name)`). Built-in emotes are allowed for
@@ -60,11 +63,14 @@ Type `/tftb` (or `/thanksbuff`) in game:
 | `/tftb emote thank\|bow\|cheer\|salute\|applaud\|wave\|nod\|kiss\|dance` | Pick the directed emote |
 | `/tftb message <text>` | Message for whisper/party/raid; use `%s` for the spell name |
 | `/tftb cooldown <seconds>` | Per-player cooldown (default: 600) |
-| `/tftb interval <seconds>` | Delay between queued thank-yous (default: 2) |
+| `/tftb delay <seconds>` | Delay before a queued thank-you is sent (default: 1.5) |
+| `/tftb interval <seconds>` | Minimum gap between thank-yous (default: 1.5) |
 | `/tftb group on\|off` | Only thank party/raid members |
 | `/tftb ignore <spell>` | Never thank for a specific spell |
 | `/tftb unignore <spell>` | Remove a spell from the ignore list |
-| `/tftb ignorelist` | Show ignored spells |
+| `/tftb ignoreclass <class>` | Ignore buffs from a class (e.g. `PALADIN`) |
+| `/tftb unignoreclass <class>` | Remove a class from the ignore list |
+| `/tftb ignorelist` | Show ignored spells and classes |
 | `/tftb auras` | List current buffs and the player the addon thinks cast them |
 | `/tftb scan` | Re-read buffs and establish a fresh baseline |
 | `/tftb debug` | Print detection details in chat |
@@ -76,15 +82,20 @@ Examples:
 ```
 /tftb emote thank
 /tftb channel emote
+/tftb delay 1.5
 /tftb cooldown 300
 /tftb ignore Arcane Intellect
+/tftb ignoreclass PALADIN
 ```
 
 ## Notes and limitations
 
 - The default output is an emote, not a whisper. If you previously saved the
-  whisper channel, version 2 migrates it to the directed emote once. You can
+  whisper channel, version 2 migrated it to the directed emote once. You can
   still choose `/tftb channel whisper` explicitly.
+- Passive paladin auras (Devotion/Retribution/Concentration/Crusader/Sanctity/
+  resistance auras) are ignored by default. Use `/tftb ignore`, `/tftb unignore`,
+  `/tftb ignoreclass` and `/tftb unignoreclass` to customize.
 - Detection uses aura data, not the combat log. If the client hides aura data
   (combat, encounters, Mythic+, PvP), the addon pauses and rebuilds a baseline
   when data is readable again instead of erroring.

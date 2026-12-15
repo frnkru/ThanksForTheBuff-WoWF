@@ -54,7 +54,7 @@ end
 
 local SendChat = (C_ChatInfo and C_ChatInfo.SendChatMessage) or SendChatMessage
 local instanceCategory = LE_PARTY_CATEGORY_INSTANCE or 2
-local DB_VERSION = 2
+local DB_VERSION = 3
 
 -- Built-in emote tokens that can be directed at another player. THANK is the
 -- default; all of these exist on the supported clients.
@@ -63,15 +63,33 @@ local emotes = {
     WAVE = true, NOD = true, KISS = true, DANCE = true,
 }
 
+local classTokens = {
+    WARRIOR = true, PALADIN = true, HUNTER = true, ROGUE = true,
+    PRIEST = true, DEATHKNIGHT = true, SHAMAN = true, MAGE = true,
+    WARLOCK = true, MONK = true, DRUID = true, DEMONHUNTER = true,
+    EVOKER = true,
+}
+
 local defaults = {
     enabled = true,
     channel = "EMOTE",              -- EMOTE, WHISPER, PARTY, RAID
     emote = "THANK",                -- built-in emote used by channel = EMOTE
     message = "Thanks for the %s!", -- %s = spell name (chat channels only)
     perPlayerCooldown = 600,        -- seconds before thanking the same player again
-    sendInterval = 2,               -- seconds between queued messages
+    sendInterval = 1.5,             -- seconds between queued messages
+    thanksDelay = 1.5,              -- delay before the first queued thank is sent
     onlyGroup = false,              -- if true, only thank party/raid members
-    ignore = {},                    -- lower-case spell names to ignore
+    ignore = {                      -- lower-case spell names to ignore
+        ["devotion aura"] = true,
+        ["retribution aura"] = true,
+        ["concentration aura"] = true,
+        ["crusader aura"] = true,
+        ["sanctity aura"] = true,
+        ["shadow resistance aura"] = true,
+        ["frost resistance aura"] = true,
+        ["fire resistance aura"] = true,
+    },
+    ignoreClasses = {},             -- upper-case class tokens to ignore (e.g. PALADIN)
     debug = false,                  -- print detection details in chat
 }
 
@@ -251,6 +269,27 @@ local function UnitForGUID(guid)
     return nil
 end
 
+local function ClassForGUID(guid, unit)
+    local token = unit
+    if not token and PlainString(guid) then
+        token = UnitForGUID(guid)
+    end
+    if token and type(UnitClass) == "function" then
+        local ok, _, classFile = pcall(UnitClass, token)
+        if ok and PlainString(classFile) then
+            return classFile:upper()
+        end
+    end
+    if PlainString(guid) and guid:match("^Player%-")
+        and type(GetPlayerInfoByGUID) == "function" then
+        local ok, _, classFile = pcall(GetPlayerInfoByGUID, guid)
+        if ok and PlainString(classFile) then
+            return classFile:upper()
+        end
+    end
+    return nil
+end
+
 -- Forever uses "first name + surname" and GetUnitName(unit, true) returns the
 -- client's native full name. Only fall back to GetPlayerInfoByGUID when the
 -- player has no unit token anymore (a passing stranger).
@@ -311,7 +350,14 @@ local function QueueThanks(key, name, spellName)
         end
     end
     lastThanked[key] = now
-    queue[#queue + 1] = { key = key, name = name, spell = spellName }
+    local delay = tonumber(DB.thanksDelay) or defaults.thanksDelay
+    if delay < 0 then delay = 0 end
+    queue[#queue + 1] = {
+        key = key,
+        name = name,
+        spell = spellName,
+        notBefore = now + delay,
+    }
 end
 
 -- Ask the client to perform a directed, built-in emote. Built-in emotes such
@@ -561,16 +607,29 @@ local function Scan()
                 and casterGUID:match("^Player%-")
                 and not isSelf
             local ignored = PlainString(spellName) and DB.ignore[spellName:lower()]
+            local casterClass
+            if isOtherPlayer and DB.ignoreClasses and next(DB.ignoreClasses) then
+                casterClass = ClassForGUID(casterGUID, unit)
+                if PlainString(casterClass) and DB.ignoreClasses[casterClass] then
+                    ignored = true
+                end
+            end
 
             if isNew and not baseline and not quiet and not ignored
                 and DB.enabled and isOtherPlayer then
                 if not DB.onlyGroup or IsGroupGUID(casterGUID) then
                     local name, liveUnit = NameForGUID(casterGUID)
+                    if not casterClass and DB.debug then
+                        casterClass = ClassForGUID(casterGUID, liveUnit or unit)
+                    end
                     if name then
                         if DB.debug then
-                            Print(("Detected %s from %s%s"):format(
+                            local classTag = PlainString(casterClass)
+                                and (" [" .. casterClass .. "]") or ""
+                            Print(("Detected %s from %s%s%s"):format(
                                 spellName or "a buff", name,
-                                liveUnit and (" (" .. liveUnit .. ")") or ""))
+                                liveUnit and (" (" .. liveUnit .. ")") or "",
+                                classTag))
                         end
                         QueueThanks(casterGUID, name, spellName)
                     elseif DB.debug then
@@ -637,23 +696,36 @@ local function ShowStatus()
     else
         Print(("Message: %s"):format(DB.message))
     end
-    Print(("Per-player cooldown: %ss | Send interval: %ss | Debug: %s")
-        :format(DB.perPlayerCooldown, DB.sendInterval, DB.debug and "on" or "off"))
+    Print(("Per-player cooldown: %ss | Delay: %ss | Send interval: %ss | Debug: %s")
+        :format(DB.perPlayerCooldown,
+            tonumber(DB.thanksDelay) or defaults.thanksDelay,
+            DB.sendInterval, DB.debug and "on" or "off"))
 
     local ignored = {}
     for spell in pairs(DB.ignore) do
         ignored[#ignored + 1] = spell
     end
+    table.sort(ignored)
     if #ignored > 0 then
         Print("Ignored spells: " .. table.concat(ignored, ", "))
+    end
+
+    local ignoredClasses = {}
+    for classToken in pairs(DB.ignoreClasses or {}) do
+        ignoredClasses[#ignoredClasses + 1] = classToken
+    end
+    table.sort(ignoredClasses)
+    if #ignoredClasses > 0 then
+        Print("Ignored classes: " .. table.concat(ignoredClasses, ", "))
     end
 
     Print("Detection: UNIT_AURA (combat log is blocked by the client)")
     Print("Commands: on | off | channel emote|whisper|party|raid | "
         .. "emote thank|bow|cheer|salute|applaud|wave|nod|kiss|dance | "
-        .. "message <text> | cooldown <sec> | interval <sec> | group on|off | "
-        .. "ignore <spell> | unignore <spell> | ignorelist | auras | scan | "
-        .. "debug | test | reset")
+        .. "message <text> | cooldown <sec> | delay <sec> | interval <sec> | "
+        .. "group on|off | ignore <spell> | unignore <spell> | "
+        .. "ignoreclass <class> | unignoreclass <class> | ignorelist | "
+        .. "auras | scan | debug | test | reset")
 end
 
 local function ShowAuras()
@@ -757,6 +829,14 @@ local function HandleCommand(message)
         else
             Print("Usage: /tftb cooldown <seconds>")
         end
+    elseif command == "delay" then
+        local seconds = tonumber(rest)
+        if seconds and seconds >= 0 then
+            DB.thanksDelay = seconds
+            Print("Thanks delay set to " .. seconds .. "s.")
+        else
+            Print("Usage: /tftb delay <seconds>")
+        end
     elseif command == "interval" then
         local seconds = tonumber(rest)
         if seconds and seconds >= 0.5 then
@@ -779,22 +859,54 @@ local function HandleCommand(message)
     elseif command == "ignore" then
         if rest ~= "" then
             DB.ignore[rest:lower()] = true
-            Print("Ignoring: " .. rest)
+            Print("Ignoring spell: " .. rest)
         else
             Print("Usage: /tftb ignore <spell name>")
         end
     elseif command == "unignore" then
         if rest ~= "" then
             DB.ignore[rest:lower()] = nil
-            Print("No longer ignoring: " .. rest)
+            Print("No longer ignoring spell: " .. rest)
         else
             Print("Usage: /tftb unignore <spell name>")
         end
+    elseif command == "ignoreclass" then
+        local token = rest:upper():gsub("%s+", "")
+        if token ~= "" and classTokens[token] then
+            DB.ignoreClasses = DB.ignoreClasses or {}
+            DB.ignoreClasses[token] = true
+            Print("Ignoring buffs from class: " .. token)
+        else
+            Print("Usage: /tftb ignoreclass <class> (e.g. PALADIN, DRUID)")
+        end
+    elseif command == "unignoreclass" then
+        local token = rest:upper():gsub("%s+", "")
+        if token ~= "" then
+            DB.ignoreClasses = DB.ignoreClasses or {}
+            DB.ignoreClasses[token] = nil
+            Print("No longer ignoring class: " .. token)
+        else
+            Print("Usage: /tftb unignoreclass <class>")
+        end
     elseif command == "ignorelist" then
         local any = false
+        local spells = {}
         for spell in pairs(DB.ignore) do
+            spells[#spells + 1] = spell
+        end
+        table.sort(spells)
+        for _, spell in ipairs(spells) do
             any = true
-            Print("Ignored: " .. spell)
+            Print("Ignored spell: " .. spell)
+        end
+        local classes = {}
+        for classToken in pairs(DB.ignoreClasses or {}) do
+            classes[#classes + 1] = classToken
+        end
+        table.sort(classes)
+        for _, classToken in ipairs(classes) do
+            any = true
+            Print("Ignored class: " .. classToken)
         end
         if not any then
             Print("The ignore list is empty.")
@@ -823,9 +935,17 @@ local function HandleCommand(message)
         DB.message = defaults.message
         DB.perPlayerCooldown = defaults.perPlayerCooldown
         DB.sendInterval = defaults.sendInterval
+        DB.thanksDelay = defaults.thanksDelay
         DB.onlyGroup = defaults.onlyGroup
         DB.debug = defaults.debug
         DB.ignore = {}
+        for spell in pairs(defaults.ignore) do
+            DB.ignore[spell] = true
+        end
+        DB.ignoreClasses = {}
+        for classToken in pairs(defaults.ignoreClasses) do
+            DB.ignoreClasses[classToken] = true
+        end
         DB.dbVersion = DB_VERSION
         ClearQueue()
         ResetDetection()
@@ -839,15 +959,27 @@ local function Initialize()
     ThanksForTheBuffDB = ThanksForTheBuffDB or {}
     DB = ThanksForTheBuffDB
 
-    -- Version 2 changes the default from whisper to a directed built-in emote.
+    local oldVersion = tonumber(DB.dbVersion) or 0
+
+    -- Version 2 changed the default from whisper to a directed built-in emote.
     -- Migrate an existing whisper/say choice once so current users stop
     -- whispering immediately; explicit party/raid choices are preserved.
-    if (tonumber(DB.dbVersion) or 0) < DB_VERSION then
+    if oldVersion < 2 then
         if DB.channel == nil or DB.channel == "WHISPER" or DB.channel == "SAY" then
             DB.channel = defaults.channel
         end
-        DB.dbVersion = DB_VERSION
     end
+
+    -- Version 3 adds a short thanks delay and default paladin-aura ignores.
+    -- Existing users keep their send interval unless they reset, but get the
+    -- new delay default and the new ignore entries via ApplyDefaults below.
+    if oldVersion < 3 then
+        if DB.thanksDelay == nil then
+            DB.thanksDelay = defaults.thanksDelay
+        end
+    end
+
+    DB.dbVersion = DB_VERSION
     if DB.channel == "SAY" then
         DB.channel = defaults.channel
     end
@@ -879,10 +1011,23 @@ local function Initialize()
             return
         end
         local now = GetTime()
-        if (now - lastSend) < DB.sendInterval then
+        local interval = tonumber(DB.sendInterval) or defaults.sendInterval
+        if interval < 0 then interval = 0 end
+        if (now - lastSend) < interval then
             return
         end
-        local entry = table.remove(queue, 1)
+        local index
+        for i = 1, #queue do
+            local entry = queue[i]
+            if not entry.notBefore or now >= entry.notBefore then
+                index = i
+                break
+            end
+        end
+        if not index then
+            return
+        end
+        local entry = table.remove(queue, index)
         if entry then
             lastSend = now
             SendThanks(entry)
